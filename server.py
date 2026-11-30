@@ -15,7 +15,7 @@ import re
 import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-VERSION = "0.3.0"
+VERSION = "0.3.1"
 PRICE_PER_CALL_USD = 1.00
 
 # Payment configuration (go-live: see GO_LIVE.md).
@@ -62,17 +62,25 @@ MCP_TOOL = {
     },
 }
 
+# Canonical (native Circle) USDC contract on Base — marketplaces such as
+# PayAPI settle only against this contract address.
+USDC_BASE_CONTRACT = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+PUBLIC_BASE_URL = os.environ.get("DEALCHECKER_PUBLIC_URL", "https://agent-deal-checker.onrender.com").rstrip("/")
+
 def payment_offer():
     return {
         "scheme": "exact",
         "network": PAY_NETWORK,
-        "asset": PAY_ASSET,
         "maxAmountRequired": PRICE_ATOMIC,
-        "price_usd": PRICE_PER_CALL_USD,
+        "asset": USDC_BASE_CONTRACT,
         "payTo": PAY_TO or None,
-        "payments_configured": bool(PAY_TO),
-        "resource": "/v1/check/paid",
+        "resource": PUBLIC_BASE_URL + "/v1/check/paid",
         "description": "One deal check: price fairness + scam risk verdict",
+        "mimeType": "application/json",
+        "maxTimeoutSeconds": 120,
+        "extra": {"name": "USD Coin", "version": "2"},
+        "price_usd": PRICE_PER_CALL_USD,
+        "payments_configured": bool(PAY_TO),
     }
 
 # Reference prices (CAD) seeded from the 2026-11-30 Montreal resale scan.
