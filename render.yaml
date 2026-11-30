@@ -1,0 +1,17 @@
+# Render Blueprint — deploy: Render dashboard → New → Blueprint → this repo,
+# or `render blueprint launch`. Free plan sleeps when idle; a paid instance
+# ($7/mo) is recommended before marketplace review so health checks stay fast.
+services:
+  - type: web
+    name: agent-deal-checker
+    runtime: python
+    buildCommand: ""
+    startCommand: "HOST=0.0.0.0 python3 server.py"
+    envVars:
+      # Set after marketplace signup (dashboard → Environment):
+      - key: AGENTICMARKET_SECRET
+        sync: false
+      # Only needed for the direct x402 route (PayAPI / own wallet):
+      - key: DEALCHECKER_PAY_TO
+        sync: false
+    healthCheckPath: /health
