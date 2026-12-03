@@ -15,7 +15,7 @@ import re
 import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-VERSION = "0.4.1"
+VERSION = "0.4.2"
 PRICE_PER_CALL_USD = 1.00
 
 # Payment configuration (go-live: see GO_LIVE.md).
@@ -340,11 +340,13 @@ MANIFEST = {
 }
 
 class Handler(BaseHTTPRequestHandler):
-    def _send(self, code, payload):
+    def _send(self, code, payload, extra_headers=None):
         data = json.dumps(payload, indent=2).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
+        for name, value in (extra_headers or {}).items():
+            self.send_header(name, value)
         self.end_headers()
         self.wfile.write(data)
 
@@ -376,6 +378,10 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, wellknown_manifest())
         elif self.path == "/llms.txt":
             self._send_text(200, LLMS_TXT)
+        elif self.path == "/favicon.ico":
+            self.send_response(204)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
         elif self.path == "/v1/check/paid":
             # Catalogue probes (e.g. x402dash) call the paid route with a bare
             # GET and expect the payment challenge, not a 404.
@@ -430,21 +436,31 @@ class Handler(BaseHTTPRequestHandler):
         # entry (network "base", `maxAmountRequired`) second, so both v2
         # clients/catalogues (x402scan) and v1 clients (PayAPI) find an
         # offer they understand — same $1 USDC on Base, same payTo/asset.
-        self._send(402, {
-            "error": "payment_required",
+        # The x402 v2 spec also carries the challenge in the PAYMENT-REQUIRED
+        # header (base64-encoded JSON); catalogue probes such as x402scan
+        # read the header, so send both the header and the JSON body.
+        import base64
+        challenge_core = {
             "x402Version": 2,
+            "error": "payment_required",
             "resource": {
                 "url": PUBLIC_BASE_URL + "/v1/check/paid",
                 "description": "One deal check: price fairness + scam risk verdict",
                 "mimeType": "application/json",
             },
             "accepts": [payment_offer_v2(), payment_offer()],
+        }
+        header_value = base64.b64encode(
+            json.dumps(challenge_core).encode()).decode()
+        body = dict(challenge_core)
+        body.update({
             "price_usd": PRICE_PER_CALL_USD,
             "currency": "USDC",
             "protocol": "x402-style" + ("" if PAY_TO else " (seller wallet not configured yet — see GO_LIVE.md)"),
             "instructions": "Pay $1 USDC to the payTo address in accepts[] and retry this request with an X-PAYMENT header containing the payment proof.",
             "first_check_free": True,
         })
+        self._send(402, body, extra_headers={"PAYMENT-REQUIRED": header_value})
 
     def do_POST(self):
         if self.path == "/mcp":
