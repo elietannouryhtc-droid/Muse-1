@@ -15,7 +15,7 @@ import re
 import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-VERSION = "0.3.1"
+VERSION = "0.4.1"
 PRICE_PER_CALL_USD = 1.00
 
 # Payment configuration (go-live: see GO_LIVE.md).
@@ -66,6 +66,102 @@ MCP_TOOL = {
 # PayAPI settle only against this contract address.
 USDC_BASE_CONTRACT = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
 PUBLIC_BASE_URL = os.environ.get("DEALCHECKER_PUBLIC_URL", "https://agent-deal-checker.onrender.com").rstrip("/")
+
+# CAIP-2 network identifiers for the x402 v2 offer (v1 uses plain names).
+CAIP2_NETWORKS = {"base": "eip155:8453", "base-sepolia": "eip155:84532"}
+
+def payment_offer_v2():
+    """x402 v2 payment requirements entry (CAIP-2 network, `amount`)."""
+    return {
+        "scheme": "exact",
+        "network": CAIP2_NETWORKS.get(PAY_NETWORK, "eip155:8453"),
+        "amount": PRICE_ATOMIC,
+        "asset": USDC_BASE_CONTRACT,
+        "payTo": PAY_TO or None,
+        "maxTimeoutSeconds": 120,
+        "extra": {"name": "USD Coin", "version": "2"},
+    }
+
+def wellknown_manifest():
+    """Agent402-style discovery manifest served at /.well-known/x402."""
+    offer = payment_offer_v2()
+    return {
+        "x402Version": 2,
+        "name": "agent-deal-checker",
+        "description": (
+            "Pre-purchase verification for AI agents: send a marketplace listing and "
+            "get a structured verdict — price fairness, fair price estimate, scam risk "
+            "(0-100), verdict (buy|caution|skip), confidence and reasons. $1.00 USDC "
+            "per paid check on Base via x402. First check free (demo endpoint), no "
+            "charge on failure. Wrong 'buy' verdict on a documented scam: full refund "
+            "of the fee paid."
+        ),
+        "category": "Verification",
+        "resources": [
+            {
+                "method": "POST",
+                "url": PUBLIC_BASE_URL + "/v1/check/paid",
+                "description": "One deal check: price fairness + scam risk verdict",
+                "mimeType": "application/json",
+                "accepts": [offer],
+            }
+        ],
+        "accepts": [offer],
+    }
+
+def load_openapi_spec():
+    """Read the OpenAPI document shipped alongside this file, if present."""
+    try:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "openapi.json")
+        with open(path, "r", encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, json.JSONDecodeError):
+        return None
+
+LLMS_TXT = """# Agent Deal-Checker
+
+Pre-purchase verification for AI agents. Before spending money on a marketplace
+listing, call this service to get a structured verdict: is the price fair, and
+what is the scam risk?
+
+## Endpoints
+
+- GET / — discovery manifest (free, JSON)
+- GET /health — liveness (free)
+- GET /openapi.json — OpenAPI 3.1 specification (free)
+- GET /.well-known/x402 — x402 discovery manifest (free)
+- POST /v1/check — demo deal check (free, watermarked)
+- POST /v1/check/paid — paid deal check ($1.00 USDC on Base, x402)
+- POST /mcp — HTTP MCP endpoint, tool `check_deal` ($1.00 per call)
+
+## Paid check
+
+POST /v1/check/paid with a JSON body:
+{"title": "iPhone 17 Pro Max", "price": 1200, "currency": "CAD",
+ "market_price": 1499, "description": "...", "offers_pickup": true,
+ "seller": {"account_age_days": 800, "ratings_count": 42, "ratings_avg": 4.8}}
+
+Required: title, price. Optional: currency (default CAD), market_price,
+description, location, offers_pickup, seller, url.
+
+Without a payment header the route returns HTTP 402 with x402 payment
+requirements (x402Version 2; a v1-compatible entry is included in accepts[]).
+Pay 1000000 atomic units (1.00 USDC, contract
+0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913 on Base, eip155:8453) to the payTo
+address in accepts[] and retry with an X-PAYMENT header.
+
+## Output
+
+JSON: verdict (buy|caution|skip), price_fair, fair_price_estimate,
+discount_pct, scam_risk (0-100), confidence (0-1), reasons[],
+recommended_next_step.
+
+## Terms
+
+Price: $1.00 USDC per paid check. First check free via the demo endpoint.
+No charge on failure or empty result. Wrong 'buy' verdict on a documented
+scam: full refund of the fee paid ($1).
+"""
 
 def payment_offer():
     return {
@@ -252,6 +348,14 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _send_text(self, code, text):
+        data = text.encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
     def log_message(self, *args):
         pass
 
@@ -262,6 +366,20 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, manifest)
         elif self.path == "/health":
             self._send(200, {"status": "ok", "version": VERSION})
+        elif self.path == "/openapi.json":
+            spec = load_openapi_spec()
+            if spec is None:
+                self._send(404, {"error": "not_found"})
+            else:
+                self._send(200, spec)
+        elif self.path == "/.well-known/x402":
+            self._send(200, wellknown_manifest())
+        elif self.path == "/llms.txt":
+            self._send_text(200, LLMS_TXT)
+        elif self.path == "/v1/check/paid":
+            # Catalogue probes (e.g. x402dash) call the paid route with a bare
+            # GET and expect the payment challenge, not a 404.
+            self._send_payment_challenge()
         else:
             self._send(404, {"error": "not_found"})
 
@@ -306,6 +424,28 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._send(200, {"jsonrpc": "2.0", "id": mid, "result": out})
 
+    def _send_payment_challenge(self):
+        # Dual-compatible challenge: x402Version 2 at the top level with a
+        # v2 entry (CAIP-2 network, `amount`) first, and the original v1
+        # entry (network "base", `maxAmountRequired`) second, so both v2
+        # clients/catalogues (x402scan) and v1 clients (PayAPI) find an
+        # offer they understand — same $1 USDC on Base, same payTo/asset.
+        self._send(402, {
+            "error": "payment_required",
+            "x402Version": 2,
+            "resource": {
+                "url": PUBLIC_BASE_URL + "/v1/check/paid",
+                "description": "One deal check: price fairness + scam risk verdict",
+                "mimeType": "application/json",
+            },
+            "accepts": [payment_offer_v2(), payment_offer()],
+            "price_usd": PRICE_PER_CALL_USD,
+            "currency": "USDC",
+            "protocol": "x402-style" + ("" if PAY_TO else " (seller wallet not configured yet — see GO_LIVE.md)"),
+            "instructions": "Pay $1 USDC to the payTo address in accepts[] and retry this request with an X-PAYMENT header containing the payment proof.",
+            "first_check_free": True,
+        })
+
     def do_POST(self):
         if self.path == "/mcp":
             self._handle_mcp()
@@ -317,21 +457,17 @@ class Handler(BaseHTTPRequestHandler):
         try:
             body = json.loads(self.rfile.read(length) or b"{}")
         except json.JSONDecodeError:
-            self._send(400, {"error": "invalid_json"})
+            # A probe POST without a valid body still gets the challenge on
+            # the paid route (x402dash-style verification); the demo route
+            # keeps the plain 400.
+            if self.path == "/v1/check/paid" and not self.headers.get("X-PAYMENT"):
+                self._send_payment_challenge()
+            else:
+                self._send(400, {"error": "invalid_json"})
             return
 
         if self.path == "/v1/check/paid" and not self.headers.get("X-PAYMENT"):
-            offer = payment_offer()
-            self._send(402, {
-                "error": "payment_required",
-                "x402Version": 1,
-                "accepts": [offer],
-                "price_usd": PRICE_PER_CALL_USD,
-                "currency": "USDC",
-                "protocol": "x402-style" + ("" if PAY_TO else " (seller wallet not configured yet — see GO_LIVE.md)"),
-                "instructions": "Pay $1 USDC to the payTo address in accepts[] and retry this request with an X-PAYMENT header containing the payment proof.",
-                "first_check_free": True,
-            })
+            self._send_payment_challenge()
             return
 
         try:
