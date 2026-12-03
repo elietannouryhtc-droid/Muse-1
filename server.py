@@ -46,7 +46,7 @@ FACILITATOR_URL = os.environ.get(
 MCP_TOOL = {
     "name": "check_deal",
     "description": (
-        "Pre-purchase verification for a marketplace listing. Returns price_fair, "
+        "Pre-purchase verification (scam check / listing check) for a marketplace listing. Returns price_fair, "
         "fair_price_estimate, discount_pct, scam_risk (0-100), verdict (buy|caution|skip), "
         "confidence, reasons, and a recommended next step. $1.00 per call via the "
         "marketplace. No charge on failure. Wrong 'buy' verdict on a documented scam: "
@@ -104,7 +104,8 @@ def wellknown_manifest():
             "(0-100), verdict (buy|caution|skip), confidence and reasons. $1.00 USDC "
             "per paid check on Base via x402. First check free (demo endpoint), no "
             "charge on failure. Wrong 'buy' verdict on a documented scam: full refund "
-            "of the fee paid."
+            "of the fee paid. Keywords: scam check, listing check, fraud check, deal "
+            "verification, marketplace listing verification, price check, pre-purchase check."
         ),
         "category": "Verification",
         "resources": [
@@ -133,6 +134,18 @@ LLMS_TXT = """# Agent Deal-Checker
 Pre-purchase verification for AI agents. Before spending money on a marketplace
 listing, call this service to get a structured verdict: is the price fair, and
 what is the scam risk?
+
+## When to use this
+
+Use this service when an agent (or its principal) is about to buy something
+from a marketplace listing and wants a second opinion first. Keywords agents
+search for: scam check, listing check, fraud check, deal verification,
+marketplace listing verification, price check, pre-purchase check,
+"is this a scam", "is this deal legit", too-good-to-be-true check.
+Works for Facebook Marketplace, Kijiji, eBay, Craigslist and similar
+listings — electronics, phones, cars, sneakers, furniture and other used
+goods. The check runs before any money moves, so it protects the purchase
+rather than chasing a refund after it.
 
 ## Endpoints
 
@@ -571,7 +584,7 @@ def check_listing(body: dict) -> dict:
 MANIFEST = {
     "name": "agent-deal-checker",
     "version": VERSION,
-    "description": "Pre-purchase verification for AI agents: price fairness + scam risk verdict on a marketplace listing, structured JSON, <2s.",
+    "description": "Pre-purchase verification for AI agents: price fairness + scam risk verdict on a marketplace listing — scam check, listing check, fraud check, deal verification — structured JSON, <2s.",
     "endpoints": {
         "discovery": {"method": "GET", "path": "/", "price_usd": 0},
         "health": {"method": "GET", "path": "/health", "price_usd": 0},
