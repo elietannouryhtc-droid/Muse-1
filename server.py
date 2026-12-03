@@ -9,13 +9,16 @@ Run:  python3 server.py [port]        (default 8787)
 Demo: POST /v1/check                  (free, demo watermark)
 Paid: POST /v1/check/paid             (HTTP 402 payment challenge, x402-style)
 """
+import base64
 import json
 import os
 import re
 import sys
+import urllib.error
+import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-VERSION = "0.4.3"
+VERSION = "0.5.0"
 PRICE_PER_CALL_USD = 1.00
 
 # Payment configuration (go-live: see GO_LIVE.md).
@@ -32,6 +35,13 @@ PRICE_ATOMIC = str(int(PRICE_PER_CALL_USD * 1_000_000))
 # carry a matching x-agenticmarket-secret header, so only the marketplace's
 # billed traffic reaches the tool. Unset = open (local testing only).
 MARKETPLACE_SECRET = os.environ.get("AGENTICMARKET_SECRET", "").strip()
+
+# x402 facilitator used to verify + settle paid requests (v0.5.0: real
+# settlement). PayAI's public facilitator is keyless and supports the exact
+# scheme on Base mainnet for both x402 v1 ("base") and v2 ("eip155:8453") —
+# confirmed via GET /supported. Override with DEALCHECKER_FACILITATOR_URL.
+FACILITATOR_URL = os.environ.get(
+    "DEALCHECKER_FACILITATOR_URL", "https://facilitator.payai.network").rstrip("/")
 
 MCP_TOOL = {
     "name": "check_deal",
@@ -178,6 +188,251 @@ def payment_offer():
         "price_usd": PRICE_PER_CALL_USD,
         "payments_configured": bool(PAY_TO),
     }
+
+# --- Bazaar discovery extension (x402) -------------------------------------
+# Declares the paid route's input/output shape so facilitator catalogues
+# (PayAI Bazaar, CDP Bazaar) can index the resource from settled payments.
+# Shape follows the x402 bazaar extension: info (example input/output) plus
+# a JSON-schema envelope describing the same.
+CHECK_REQUEST_SCHEMA = MCP_TOOL["inputSchema"]
+
+VERDICT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "verdict": {"type": "string", "enum": ["buy", "caution", "skip"]},
+        "price_fair": {"type": ["boolean", "null"]},
+        "fair_price_estimate": {"type": ["number", "null"]},
+        "fair_price_source": {"type": "string"},
+        "discount_pct": {"type": ["number", "null"]},
+        "scam_risk": {"type": "number", "description": "0-100"},
+        "confidence": {"type": "number", "description": "0-1"},
+        "reasons": {"type": "array", "items": {"type": "string"}},
+        "recommended_next_step": {"type": "string"},
+        "price_charged_usd": {"type": "number"},
+        "latency_target_ms": {"type": "number"},
+    },
+    "required": ["verdict", "scam_risk", "confidence", "reasons"],
+}
+
+def bazaar_extension():
+    example_input = {
+        "title": "iPhone 17 Pro Max", "price": 1200, "currency": "CAD",
+        "market_price": 1499, "description": "Like new, pickup in Montreal",
+        "offers_pickup": True,
+        "seller": {"account_age_days": 800, "ratings_count": 42, "ratings_avg": 4.8},
+    }
+    example_output = {
+        "verdict": "buy", "price_fair": True, "fair_price_estimate": 1499,
+        "fair_price_source": "provided", "discount_pct": 19.9, "scam_risk": 0,
+        "confidence": 0.86,
+        "reasons": ["19.9% below typical price (CAD 1499)",
+                    "Seller account is established (800 days, 42 ratings)",
+                    "In-person pickup offered"],
+        "recommended_next_step": "Proceed, verify the item in person and meet in a public place",
+        "price_charged_usd": PRICE_PER_CALL_USD, "latency_target_ms": 2000,
+    }
+    return {
+        "bazaar": {
+            "info": {
+                "input": {
+                    "type": "http",
+                    "method": "POST",
+                    "bodyType": "json",
+                    "body": example_input,
+                },
+                "output": {
+                    "type": "json",
+                    "example": example_output,
+                },
+            },
+            "schema": {
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {
+                    "input": {
+                        "type": "object",
+                        "properties": {
+                            "type": {"type": "string", "const": "http"},
+                            "method": {"type": "string", "enum": ["POST"]},
+                            "bodyType": {"type": "string", "enum": ["json"]},
+                            "body": CHECK_REQUEST_SCHEMA,
+                        },
+                        "required": ["type"],
+                    },
+                    "output": {
+                        "type": "object",
+                        "properties": {
+                            "type": {"type": "string"},
+                            "example": {"type": "object"},
+                            "schema": VERDICT_SCHEMA,
+                        },
+                    },
+                },
+                "required": ["input"],
+            },
+        }
+    }
+
+# --- x402 settlement (facilitator verify + settle) --------------------------
+
+def facilitator_requirements(version):
+    """Our own payment requirements for the facilitator call — always built
+    from server config, never echoed back from the client's payload, so a
+    client cannot 'accept' a lower amount or a different payTo."""
+    if version == 2:
+        return payment_offer_v2()
+    return {
+        "scheme": "exact",
+        "network": PAY_NETWORK,
+        "maxAmountRequired": PRICE_ATOMIC,
+        "resource": PUBLIC_BASE_URL + "/v1/check/paid",
+        "description": "One deal check: price fairness + scam risk verdict",
+        "mimeType": "application/json",
+        "payTo": PAY_TO or None,
+        "maxTimeoutSeconds": 120,
+        "asset": USDC_BASE_CONTRACT,
+        "extra": {"name": "USD Coin", "version": "2"},
+    }
+
+def _facilitator_post(path, payload):
+    """POST to the facilitator; returns the parsed JSON body ({} on any
+    transport failure). Facilitators return the x402 response shape even on
+    non-2xx statuses, so an HTTP error body is parsed the same way."""
+    data = json.dumps(payload).encode()
+    req = urllib.request.Request(
+        FACILITATOR_URL + path, data=data, method="POST",
+        headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            return json.loads(resp.read().decode() or "{}")
+    except urllib.error.HTTPError as e:
+        try:
+            return json.loads(e.read().decode() or "{}")
+        except Exception:
+            return {}
+    except Exception:
+        return {}
+
+def _addr_eq(a, b):
+    return isinstance(a, str) and isinstance(b, str) and a.lower() == b.lower()
+
+def _match_payment_payload(payload):
+    """Check the client's payment payload against our offer.
+
+    Returns (version, error_detail). version is 1 or 2 when the payload's
+    accepted terms match our requirements; otherwise version is None and
+    error_detail says why. This is a cheap local gate — the facilitator's
+    /verify remains the authority on signature and funds."""
+    if not isinstance(payload, dict):
+        return None, "payment payload is not a JSON object"
+    if not PAY_TO:
+        return None, "payments are not configured on this server"
+    version = payload.get("x402Version")
+    accepted = payload.get("accepted")
+    if version == 2 or isinstance(accepted, dict):
+        # v2: the payload's "accepted" object echoes the requirements it
+        # claims to satisfy — check every field against our v2 offer.
+        version = 2
+        acc = accepted if isinstance(accepted, dict) else {}
+        offer = payment_offer_v2()
+        if acc.get("scheme") != "exact":
+            return None, "payment scheme mismatch: expected 'exact'"
+        if acc.get("network") != offer["network"]:
+            return None, f"payment network mismatch: expected {offer['network']}"
+        if not _addr_eq(acc.get("asset"), USDC_BASE_CONTRACT):
+            return None, "payment asset mismatch: expected Base USDC"
+        if not _addr_eq(acc.get("payTo"), PAY_TO):
+            return None, "payment payTo mismatch: does not pay this server's wallet"
+        try:
+            if acc.get("amount") is None or int(acc["amount"]) < int(PRICE_ATOMIC):
+                return None, f"payment amount too low: expected at least {PRICE_ATOMIC} atomic USDC"
+        except (TypeError, ValueError):
+            return None, "payment amount is not a valid integer string"
+    else:
+        # v1: scheme/network sit at the top level and the payload does NOT
+        # echo asset/payTo/amount — check those only if a client included
+        # them anyway. The signed authorization (checked below) is the
+        # authoritative statement of who gets paid how much.
+        version = 1
+        offer = payment_offer()
+        if payload.get("scheme") != "exact":
+            return None, "payment scheme mismatch: expected 'exact'"
+        if payload.get("network") != offer["network"]:
+            return None, f"payment network mismatch: expected {offer['network']}"
+        if payload.get("asset") is not None and not _addr_eq(payload["asset"], USDC_BASE_CONTRACT):
+            return None, "payment asset mismatch: expected Base USDC"
+        if payload.get("payTo") is not None and not _addr_eq(payload["payTo"], PAY_TO):
+            return None, "payment payTo mismatch: does not pay this server's wallet"
+        if payload.get("maxAmountRequired") is not None:
+            try:
+                if int(payload["maxAmountRequired"]) < int(PRICE_ATOMIC):
+                    return None, f"payment amount too low: expected at least {PRICE_ATOMIC} atomic USDC"
+            except (TypeError, ValueError):
+                return None, "payment amount is not a valid integer string"
+    # The signed EIP-3009 authorization is mandatory in the exact scheme and
+    # must pay our wallet at least the price.
+    inner = payload.get("payload") or {}
+    auth = inner.get("authorization") or {}
+    if not auth:
+        return None, "payment payload is missing the signed authorization"
+    if not _addr_eq(auth.get("to"), PAY_TO):
+        return None, "authorization pays a different address than this server's wallet"
+    try:
+        if int(auth["value"]) < int(PRICE_ATOMIC):
+            return None, "authorization value is below the price"
+    except (KeyError, TypeError, ValueError):
+        return None, "authorization value is missing or not a valid integer string"
+    return version, None
+
+def process_payment(header_value):
+    """Verify + settle a payment header via the facilitator.
+
+    Returns (receipt_headers, error_detail): on success receipt_headers maps
+    PAYMENT-RESPONSE / X-PAYMENT-RESPONSE to the base64 settlement receipt;
+    on any failure receipt_headers is None and error_detail explains why —
+    the caller must then answer 402 and serve nothing."""
+    try:
+        payload = json.loads(base64.b64decode(header_value, validate=True))
+    except Exception:
+        return None, "payment header is not valid base64-encoded JSON"
+    version, err = _match_payment_payload(payload)
+    if err:
+        return None, err
+    body = {
+        "x402Version": version,
+        "paymentPayload": payload,
+        "paymentRequirements": facilitator_requirements(version),
+    }
+    verify = _facilitator_post("/verify", body)
+    if not verify.get("isValid"):
+        reason = verify.get("invalidReason") or verify.get("invalidMessage") \
+            or "facilitator did not confirm the payment (unreachable or invalid response)"
+        return None, f"payment verification failed: {reason}"
+    settle = _facilitator_post("/settle", body)
+    if not settle.get("success"):
+        reason = settle.get("errorReason") or settle.get("errorMessage") \
+            or "facilitator did not settle the payment"
+        return None, f"payment settlement failed: {reason}"
+    receipt = {
+        "success": True,
+        "transaction": settle.get("transaction") or settle.get("txHash") or "",
+        "network": settle.get("network") or facilitator_requirements(version)["network"],
+    }
+    if settle.get("payer"):
+        receipt["payer"] = settle["payer"]
+    encoded = base64.b64encode(json.dumps(receipt).encode()).decode()
+    return {"PAYMENT-RESPONSE": encoded, "X-PAYMENT-RESPONSE": encoded}, None
+
+def load_402index_verify():
+    """Read the 402 Index domain-verification file shipped in the repo, if
+    present; returns its trimmed content or None."""
+    try:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "402index_verify.txt")
+        with open(path, "r", encoding="utf-8") as fh:
+            return fh.read().strip()
+    except OSError:
+        return None
 
 # Reference prices (CAD) seeded from the 2026-11-30 Montreal resale scan.
 # The daily scan refreshes this table in production (see SPEC.md §8).
@@ -376,6 +631,12 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, spec)
         elif self.path == "/.well-known/x402":
             self._send(200, wellknown_manifest())
+        elif self.path == "/.well-known/402index-verify.txt":
+            content = load_402index_verify()
+            if content is None:
+                self._send(404, {"error": "not_found"})
+            else:
+                self._send_text(200, content)
         elif self.path == "/llms.txt":
             self._send_text(200, LLMS_TXT)
         elif self.path == "/favicon.ico":
@@ -430,7 +691,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._send(200, {"jsonrpc": "2.0", "id": mid, "result": out})
 
-    def _send_payment_challenge(self):
+    def _send_payment_challenge(self, error_detail=None):
         # Dual-compatible challenge: x402Version 2 at the top level with a
         # v2 entry (CAIP-2 network, `amount`) first, and the original v1
         # entry (network "base", `maxAmountRequired`) second, so both v2
@@ -439,7 +700,10 @@ class Handler(BaseHTTPRequestHandler):
         # The x402 v2 spec also carries the challenge in the PAYMENT-REQUIRED
         # header (base64-encoded JSON); catalogue probes such as x402scan
         # read the header, so send both the header and the JSON body.
-        import base64
+        # Both the header challenge and the body carry the bazaar discovery
+        # extension (v0.5.0). When a payment attempt failed, error_detail
+        # replaces the body's "error" value with the failure reason; the
+        # unpaid challenge is otherwise unchanged from v0.4.3.
         resource = {
             "url": PUBLIC_BASE_URL + "/v1/check/paid",
             "description": "One deal check: price fairness + scam risk verdict",
@@ -455,14 +719,16 @@ class Handler(BaseHTTPRequestHandler):
             "error": "payment_required",
             "resource": resource,
             "accepts": [payment_offer_v2()],
+            "extensions": bazaar_extension(),
         }
         header_value = base64.b64encode(
             json.dumps(header_challenge).encode()).decode()
         body = {
             "x402Version": 2,
-            "error": "payment_required",
+            "error": error_detail or "payment_required",
             "resource": resource,
             "accepts": [payment_offer_v2(), payment_offer()],
+            "extensions": bazaar_extension(),
         }
         body.update({
             "price_usd": PRICE_PER_CALL_USD,
@@ -480,6 +746,13 @@ class Handler(BaseHTTPRequestHandler):
         if self.path not in ("/v1/check", "/v1/check/paid"):
             self._send(404, {"error": "not_found"})
             return
+        # Paid route accepts both payment headers: PAYMENT-SIGNATURE (x402
+        # v2) and X-PAYMENT (x402 v1). Either one triggers real settlement.
+        payment_header = None
+        if self.path == "/v1/check/paid":
+            payment_header = self.headers.get("PAYMENT-SIGNATURE") \
+                or self.headers.get("X-PAYMENT")
+
         length = int(self.headers.get("Content-Length") or 0)
         try:
             body = json.loads(self.rfile.read(length) or b"{}")
@@ -487,16 +760,18 @@ class Handler(BaseHTTPRequestHandler):
             # A probe POST without a valid body still gets the challenge on
             # the paid route (x402dash-style verification); the demo route
             # keeps the plain 400.
-            if self.path == "/v1/check/paid" and not self.headers.get("X-PAYMENT"):
+            if self.path == "/v1/check/paid" and not payment_header:
                 self._send_payment_challenge()
             else:
                 self._send(400, {"error": "invalid_json"})
             return
 
-        if self.path == "/v1/check/paid" and not self.headers.get("X-PAYMENT"):
+        if self.path == "/v1/check/paid" and not payment_header:
             self._send_payment_challenge()
             return
 
+        # Compute the verdict before any money moves, so a malformed
+        # request is rejected (400) without ever being charged.
         try:
             result = check_listing(body)
         except ValueError as e:
@@ -506,7 +781,18 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/v1/check":
             result["demo"] = True
         result["latency_target_ms"] = 2000
-        self._send(200, result)
+
+        # Real x402 settlement: verify + settle through the facilitator,
+        # and serve the verdict only after settlement succeeds. Any failure
+        # answers 402 with the challenge and an error detail — never a free
+        # verdict on a failed payment.
+        receipt_headers = None
+        if self.path == "/v1/check/paid":
+            receipt_headers, error_detail = process_payment(payment_header)
+            if receipt_headers is None:
+                self._send_payment_challenge(error_detail)
+                return
+        self._send(200, result, extra_headers=receipt_headers)
 
 if __name__ == "__main__":
     # Hosts (Render/Railway) inject PORT and need a public bind; local runs
