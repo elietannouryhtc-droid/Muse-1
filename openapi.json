@@ -108,8 +108,20 @@
   "info": {
     "description": "Pre-purchase verification for AI agents: price fairness + scam risk verdict on a marketplace listing. $1 per paid check (x402-style), first check free, no charge on failure. Keywords: scam check, listing check, fraud check, deal verification, marketplace listing verification, price check, pre-purchase check, \"is this a scam\", \"is this deal legit\". Works for Facebook Marketplace, Kijiji, eBay, Craigslist and similar listings.",
     "title": "Agent Deal-Checker",
-    "version": "0.5.0",
-    "x-keywords": ["scam check", "listing check", "fraud check", "deal verification", "marketplace listing verification", "price check", "pre-purchase check", "pre-purchase verification", "is this a scam", "is this deal legit", "too good to be true"],
+    "version": "0.5.1",
+    "x-keywords": [
+      "scam check",
+      "listing check",
+      "fraud check",
+      "deal verification",
+      "marketplace listing verification",
+      "price check",
+      "pre-purchase check",
+      "pre-purchase verification",
+      "is this a scam",
+      "is this deal legit",
+      "too good to be true"
+    ],
     "x-guidance": "Use POST /v1/check/paid for a paid deal check: $1.00 USDC on Base via x402. Send a JSON body with 'title' and 'price' (both required); optional fields: 'currency' (default CAD), 'market_price', 'description', 'location', 'offers_pickup', 'seller' ({account_age_days, ratings_count, ratings_avg}), 'url'. Without an X-PAYMENT header the route returns HTTP 402 with x402 payment requirements (x402Version 2, with a v1-compatible entry in accepts[]); pay the payTo address and retry with the X-PAYMENT header. Returns a structured verdict: verdict (buy|caution|skip), price_fair, fair_price_estimate, discount_pct, scam_risk (0-100), confidence, reasons, recommended_next_step. POST /v1/check is a free demo of the same check. GET /, GET /health, GET /openapi.json and GET /.well-known/x402 are free discovery endpoints. No charge on failure. Wrong 'buy' verdict on a documented scam: full refund of the fee paid."
   },
   "openapi": "3.1.0",
