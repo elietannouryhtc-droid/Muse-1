@@ -1,1 +1,256 @@
-{"components":{"schemas":{"CheckRequest":{"properties":{"currency":{"default":"CAD","type":"string"},"description":{"type":"string"},"location":{"type":"string"},"market_price":{"description":"Optional; reference table used if omitted","type":"number"},"offers_pickup":{"type":"boolean"},"price":{"type":"number"},"seller":{"properties":{"account_age_days":{"type":"number"},"ratings_avg":{"type":"number"},"ratings_count":{"type":"number"}},"type":"object"},"title":{"type":"string"},"url":{"type":"string"}},"required":["title","price"],"type":"object"},"CheckResponse":{"properties":{"confidence":{"maximum":1,"minimum":0,"type":"number"},"discount_pct":{"type":["number","null"]},"fair_price_estimate":{"type":["number","null"]},"price_charged_usd":{"type":"number"},"price_fair":{"type":["boolean","null"]},"reasons":{"items":{"type":"string"},"type":"array"},"recommended_next_step":{"type":"string"},"scam_risk":{"maximum":100,"minimum":0,"type":"integer"},"verdict":{"enum":["buy","caution","skip"],"type":"string"}},"type":"object"}}},"info":{"description":"Pre-purchase verification for AI agents: price fairness + scam risk verdict on a marketplace listing. $1 per paid check (x402-style), first check free, no charge on failure.","title":"Agent Deal-Checker","version":"0.1.0"},"openapi":"3.1.0","paths":{"/":{"get":{"responses":{"200":{"description":"Service manifest with endpoints, pricing, and schemas"}},"summary":"Discovery manifest (free)"}},"/health":{"get":{"responses":{"200":{"description":"ok"}},"summary":"Liveness"}},"/v1/check":{"post":{"requestBody":{"content":{"application/json":{"schema":{"$ref":"#/components/schemas/CheckRequest"}}},"required":true},"responses":{"200":{"content":{"application/json":{"schema":{"$ref":"#/components/schemas/CheckResponse"}}},"description":"Verdict"}},"summary":"Deal check — demo mode (free, watermarked)"}},"/v1/check/paid":{"post":{"parameters":[{"description":"Payment proof; omit to receive the 402 challenge","in":"header","name":"X-PAYMENT","required":false,"schema":{"type":"string"}}],"requestBody":{"content":{"application/json":{"schema":{"$ref":"#/components/schemas/CheckRequest"}}},"required":true},"responses":{"200":{"content":{"application/json":{"schema":{"$ref":"#/components/schemas/CheckResponse"}}},"description":"Verdict"},"402":{"description":"Payment required — price, currency, and retry instructions"}},"summary":"Deal check — paid ($1). Without an X-PAYMENT header returns HTTP 402 with payment instructions (x402-style)."}}}}
+{
+  "components": {
+    "schemas": {
+      "CheckRequest": {
+        "properties": {
+          "currency": {
+            "default": "CAD",
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "location": {
+            "type": "string"
+          },
+          "market_price": {
+            "description": "Optional; reference table used if omitted",
+            "type": "number"
+          },
+          "offers_pickup": {
+            "type": "boolean"
+          },
+          "price": {
+            "type": "number"
+          },
+          "seller": {
+            "properties": {
+              "account_age_days": {
+                "type": "number"
+              },
+              "ratings_avg": {
+                "type": "number"
+              },
+              "ratings_count": {
+                "type": "number"
+              }
+            },
+            "type": "object"
+          },
+          "title": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "price"
+        ],
+        "type": "object"
+      },
+      "CheckResponse": {
+        "properties": {
+          "confidence": {
+            "maximum": 1,
+            "minimum": 0,
+            "type": "number"
+          },
+          "discount_pct": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "fair_price_estimate": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "price_charged_usd": {
+            "type": "number"
+          },
+          "price_fair": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "recommended_next_step": {
+            "type": "string"
+          },
+          "scam_risk": {
+            "maximum": 100,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "verdict": {
+            "enum": [
+              "buy",
+              "caution",
+              "skip"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "description": "Pre-purchase verification for AI agents: price fairness + scam risk verdict on a marketplace listing. $1 per paid check (x402-style), first check free, no charge on failure.",
+    "title": "Agent Deal-Checker",
+    "version": "0.4.1",
+    "x-guidance": "Use POST /v1/check/paid for a paid deal check: $1.00 USDC on Base via x402. Send a JSON body with 'title' and 'price' (both required); optional fields: 'currency' (default CAD), 'market_price', 'description', 'location', 'offers_pickup', 'seller' ({account_age_days, ratings_count, ratings_avg}), 'url'. Without an X-PAYMENT header the route returns HTTP 402 with x402 payment requirements (x402Version 2, with a v1-compatible entry in accepts[]); pay the payTo address and retry with the X-PAYMENT header. Returns a structured verdict: verdict (buy|caution|skip), price_fair, fair_price_estimate, discount_pct, scam_risk (0-100), confidence, reasons, recommended_next_step. POST /v1/check is a free demo of the same check. GET /, GET /health, GET /openapi.json and GET /.well-known/x402 are free discovery endpoints. No charge on failure. Wrong 'buy' verdict on a documented scam: full refund of the fee paid."
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "Service manifest with endpoints, pricing, and schemas"
+          }
+        },
+        "summary": "Discovery manifest (free)"
+      }
+    },
+    "/health": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "ok"
+          }
+        },
+        "summary": "Liveness"
+      }
+    },
+    "/v1/check": {
+      "post": {
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CheckRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckResponse"
+                }
+              }
+            },
+            "description": "Verdict"
+          }
+        },
+        "summary": "Deal check \u2014 demo mode (free, watermarked)"
+      }
+    },
+    "/v1/check/paid": {
+      "post": {
+        "parameters": [
+          {
+            "description": "Payment proof; omit to receive the 402 challenge",
+            "in": "header",
+            "name": "X-PAYMENT",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CheckRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckResponse"
+                }
+              }
+            },
+            "description": "Verdict"
+          },
+          "402": {
+            "description": "Payment required \u2014 price, currency, and retry instructions"
+          }
+        },
+        "summary": "Deal check \u2014 paid ($1). Without an X-PAYMENT header returns HTTP 402 with payment instructions (x402-style).",
+        "x-payment-info": {
+          "price": {
+            "mode": "fixed",
+            "currency": "USD",
+            "amount": "1.000000"
+          },
+          "protocols": [
+            {
+              "x402": {}
+            }
+          ]
+        }
+      },
+      "get": {
+        "summary": "Payment challenge for catalogue probes",
+        "description": "Returns the x402 payment challenge (HTTP 402) for this paid route. The check itself is performed via POST with an X-PAYMENT header.",
+        "responses": {
+          "402": {
+            "description": "Payment required \u2014 x402 challenge with accepts[] offers (x402 v2 and v1 entries), $1.00 USDC on Base"
+          }
+        }
+      }
+    },
+    "/openapi.json": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "This OpenAPI document"
+          }
+        },
+        "summary": "OpenAPI specification (free)"
+      }
+    },
+    "/.well-known/x402": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "x402 discovery manifest (x402Version 2, resources and accepts)"
+          }
+        },
+        "summary": "x402 discovery manifest (free)"
+      }
+    },
+    "/llms.txt": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "Plain-text service description for agents"
+          }
+        },
+        "summary": "Agent-readable service description (free, text/plain)"
+      }
+    }
+  }
+}
