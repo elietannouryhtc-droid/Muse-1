@@ -18,7 +18,7 @@ import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-VERSION = "0.5.0"
+VERSION = "0.5.1"
 PRICE_PER_CALL_USD = 1.00
 
 # Payment configuration (go-live: see GO_LIVE.md).
