@@ -15,7 +15,7 @@ import re
 import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-VERSION = "0.4.2"
+VERSION = "0.4.3"
 PRICE_PER_CALL_USD = 1.00
 
 # Payment configuration (go-live: see GO_LIVE.md).
@@ -440,19 +440,30 @@ class Handler(BaseHTTPRequestHandler):
         # header (base64-encoded JSON); catalogue probes such as x402scan
         # read the header, so send both the header and the JSON body.
         import base64
-        challenge_core = {
+        resource = {
+            "url": PUBLIC_BASE_URL + "/v1/check/paid",
+            "description": "One deal check: price fairness + scam risk verdict",
+            "mimeType": "application/json",
+        }
+        # The v2 header carries ONLY the v2 entry: x402scan validates every
+        # accepts entry in the header against the Coinbase v2 schema, and the
+        # v1 entry (network "base", maxAmountRequired, no amount) fails it.
+        # The body keeps both entries, so v1 clients (PayAPI) still find
+        # their offer in the body exactly as before.
+        header_challenge = {
             "x402Version": 2,
             "error": "payment_required",
-            "resource": {
-                "url": PUBLIC_BASE_URL + "/v1/check/paid",
-                "description": "One deal check: price fairness + scam risk verdict",
-                "mimeType": "application/json",
-            },
-            "accepts": [payment_offer_v2(), payment_offer()],
+            "resource": resource,
+            "accepts": [payment_offer_v2()],
         }
         header_value = base64.b64encode(
-            json.dumps(challenge_core).encode()).decode()
-        body = dict(challenge_core)
+            json.dumps(header_challenge).encode()).decode()
+        body = {
+            "x402Version": 2,
+            "error": "payment_required",
+            "resource": resource,
+            "accepts": [payment_offer_v2(), payment_offer()],
+        }
         body.update({
             "price_usd": PRICE_PER_CALL_USD,
             "currency": "USDC",
